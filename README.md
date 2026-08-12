@@ -1,3 +1,31 @@
+> ## This is a modified fork of GPUI
+>
+> This repository is a copy of [`gpui`](https://github.com/zed-industries/zed)
+> version 0.2.2 exactly as published to crates.io by Zed Industries, with one
+> addition. It is **not** an official Zed release and is not affiliated with or
+> endorsed by Zed Industries.
+>
+> **What was changed:** a paint-time element transform. `Window::with_paint_transform`
+> bakes a uniform scale and translation into primitive geometry on the CPU before
+> primitives enter the scene, so an element can be scaled visually without
+> re-running layout — text does not re-wrap while it animates. Because every
+> primitive's geometry is an axis-aligned rectangle plus scalar radii, widths and
+> blur, and a uniform scale maps those exactly, **no shader or renderer code was
+> modified**. Layout, hit testing and glyph rasterization are deliberately left
+> untransformed.
+>
+> Changed files: `src/window.rs`, `src/scene.rs`, `src/view.rs`, and the new
+> `src/window/paint_transform.rs`, plus `src/app/test_context.rs` and
+> `src/platform/test/platform.rs` so that tests can supply a text system that
+> rasterizes glyphs. The first commit is stock 0.2.2, so
+> `git diff c267ce8..HEAD` is the complete change.
+>
+> Upstream GPUI has no general element transform; see
+> [zed#53306](https://github.com/zed-industries/zed/discussions/53306) for the
+> feature discussion this addresses.
+>
+> Licensed under Apache-2.0, unchanged from upstream. See `LICENSE-APACHE`.
+
 # Welcome to GPUI!
 
 GPUI is a hybrid immediate and retained mode, GPU accelerated, UI framework
