@@ -53,9 +53,11 @@ use util::post_inc;
 use util::{ResultExt, measure};
 use uuid::Uuid;
 
+mod paint_transform;
 mod prompts;
 
 use crate::util::atomic_incr_if_not_zero;
+pub use paint_transform::PaintTransform;
 pub use prompts::*;
 
 pub(crate) const DEFAULT_WINDOW_SIZE: Size<Pixels> = size(px(1536.), px(864.));
@@ -839,6 +841,7 @@ pub struct Window {
     pub(crate) element_offset_stack: Vec<Point<Pixels>>,
     pub(crate) element_opacity: f32,
     pub(crate) content_mask_stack: Vec<ContentMask<Pixels>>,
+    pub(crate) paint_transform: PaintTransform,
     pub(crate) requested_autoscroll: Option<Bounds<Pixels>>,
     pub(crate) image_cache_stack: Vec<AnyImageCache>,
     pub(crate) rendered_frame: Frame,
@@ -1222,6 +1225,7 @@ impl Window {
             rendered_entity_stack: Vec::new(),
             element_offset_stack: Vec::new(),
             content_mask_stack: Vec::new(),
+            paint_transform: PaintTransform::identity(),
             element_opacity: 1.0,
             requested_autoscroll: None,
             rendered_frame: Frame::new(DispatchTree::new(cx.keymap.clone(), cx.actions.clone())),
@@ -1923,6 +1927,10 @@ impl Window {
             self.rendered_frame.input_handlers.push(Some(input_handler));
         }
         self.draw_roots(cx);
+        debug_assert!(
+            self.paint_transform.is_identity(),
+            "a paint transform outlived the frame that pushed it"
+        );
         self.dirty_views.clear();
         self.next_frame.window_active = self.active.get();
 
@@ -2782,13 +2790,13 @@ impl Window {
     pub fn paint_layer<R>(&mut self, bounds: Bounds<Pixels>, f: impl FnOnce(&mut Self) -> R) -> R {
         self.invalidator.debug_assert_paint();
 
-        let scale_factor = self.scale_factor();
+        let (scale_factor, offset) = self.paint_transform_folded();
         let content_mask = self.content_mask();
         let clipped_bounds = bounds.intersect(&content_mask.bounds);
         if !clipped_bounds.is_empty() {
             self.next_frame
                 .scene
-                .push_layer(clipped_bounds.scale(scale_factor));
+                .push_layer(clipped_bounds.scale(scale_factor) + offset);
         }
 
         let result = f(self);
@@ -2811,7 +2819,7 @@ impl Window {
     ) {
         self.invalidator.debug_assert_paint();
 
-        let scale_factor = self.scale_factor();
+        let (scale_factor, offset) = self.paint_transform_folded();
         let content_mask = self.content_mask();
         let opacity = self.element_opacity();
         for shadow in shadows {
@@ -2819,8 +2827,8 @@ impl Window {
             self.next_frame.scene.insert_primitive(Shadow {
                 order: 0,
                 blur_radius: shadow.blur_radius.scale(scale_factor),
-                bounds: shadow_bounds.scale(scale_factor),
-                content_mask: content_mask.scale(scale_factor),
+                bounds: shadow_bounds.scale(scale_factor) + offset,
+                content_mask: content_mask.scale_and_translate(scale_factor, offset),
                 corner_radii: corner_radii.scale(scale_factor),
                 color: shadow.color.opacity(opacity),
             });
@@ -2839,13 +2847,13 @@ impl Window {
     pub fn paint_quad(&mut self, quad: PaintQuad) {
         self.invalidator.debug_assert_paint();
 
-        let scale_factor = self.scale_factor();
+        let (scale_factor, offset) = self.paint_transform_folded();
         let content_mask = self.content_mask();
         let opacity = self.element_opacity();
         self.next_frame.scene.insert_primitive(Quad {
             order: 0,
-            bounds: quad.bounds.scale(scale_factor),
-            content_mask: content_mask.scale(scale_factor),
+            bounds: quad.bounds.scale(scale_factor) + offset,
+            content_mask: content_mask.scale_and_translate(scale_factor, offset),
             background: quad.background.opacity(opacity),
             border_color: quad.border_color.opacity(opacity),
             corner_radii: quad.corner_radii.scale(scale_factor),
@@ -2860,7 +2868,7 @@ impl Window {
     pub fn paint_path(&mut self, mut path: Path<Pixels>, color: impl Into<Background>) {
         self.invalidator.debug_assert_paint();
 
-        let scale_factor = self.scale_factor();
+        let (scale_factor, offset) = self.paint_transform_folded();
         let content_mask = self.content_mask();
         let opacity = self.element_opacity();
         path.content_mask = content_mask;
@@ -2868,7 +2876,7 @@ impl Window {
         path.color = color.opacity(opacity);
         self.next_frame
             .scene
-            .insert_primitive(path.scale(scale_factor));
+            .insert_primitive(path.scale(scale_factor).translate(offset));
     }
 
     /// Paint an underline into the scene for the next frame at the current z-index.
@@ -2882,7 +2890,7 @@ impl Window {
     ) {
         self.invalidator.debug_assert_paint();
 
-        let scale_factor = self.scale_factor();
+        let (scale_factor, offset) = self.paint_transform_folded();
         let height = if style.wavy {
             style.thickness * 3.
         } else {
@@ -2898,8 +2906,8 @@ impl Window {
         self.next_frame.scene.insert_primitive(Underline {
             order: 0,
             pad: 0,
-            bounds: bounds.scale(scale_factor),
-            content_mask: content_mask.scale(scale_factor),
+            bounds: bounds.scale(scale_factor) + offset,
+            content_mask: content_mask.scale_and_translate(scale_factor, offset),
             color: style.color.unwrap_or_default().opacity(element_opacity),
             thickness: style.thickness.scale(scale_factor),
             wavy: if style.wavy { 1 } else { 0 },
@@ -2917,7 +2925,7 @@ impl Window {
     ) {
         self.invalidator.debug_assert_paint();
 
-        let scale_factor = self.scale_factor();
+        let (scale_factor, offset) = self.paint_transform_folded();
         let height = style.thickness;
         let bounds = Bounds {
             origin,
@@ -2929,8 +2937,8 @@ impl Window {
         self.next_frame.scene.insert_primitive(Underline {
             order: 0,
             pad: 0,
-            bounds: bounds.scale(scale_factor),
-            content_mask: content_mask.scale(scale_factor),
+            bounds: bounds.scale(scale_factor) + offset,
+            content_mask: content_mask.scale_and_translate(scale_factor, offset),
             thickness: style.thickness.scale(scale_factor),
             color: style.color.unwrap_or_default().opacity(opacity),
             wavy: 0,
@@ -2985,7 +2993,15 @@ impl Window {
                 origin: glyph_origin.map(|px| px.floor()) + raster_bounds.origin.map(Into::into),
                 size: tile.bounds.size.map(Into::into),
             };
-            let content_mask = self.content_mask().scale(scale_factor);
+            // The atlas key above is deliberately built from the untransformed scale
+            // factor; transforming the glyph here resamples the tile instead of
+            // re-rasterizing every glyph on every frame of an animated transform.
+            let transform = self.paint_transform;
+            let bounds = transform.map_device_bounds(bounds, scale_factor);
+            let content_mask = self.content_mask().scale_and_translate(
+                scale_factor * transform.scale,
+                transform.device_translation(scale_factor),
+            );
             self.next_frame.scene.insert_primitive(MonochromeSprite {
                 order: 0,
                 pad: 0,
@@ -3042,7 +3058,13 @@ impl Window {
                 origin: glyph_origin.map(|px| px.floor()) + raster_bounds.origin.map(Into::into),
                 size: tile.bounds.size.map(Into::into),
             };
-            let content_mask = self.content_mask().scale(scale_factor);
+            // As in `paint_glyph`, the transform is applied after the atlas lookup.
+            let transform = self.paint_transform;
+            let bounds = transform.map_device_bounds(bounds, scale_factor);
+            let content_mask = self.content_mask().scale_and_translate(
+                scale_factor * transform.scale,
+                transform.device_translation(scale_factor),
+            );
             let opacity = self.element_opacity();
 
             self.next_frame.scene.insert_primitive(PolychromeSprite {
@@ -3094,7 +3116,19 @@ impl Window {
         else {
             return Ok(());
         };
-        let content_mask = self.content_mask().scale(scale_factor);
+        // The SVG is rasterized at its untransformed size -- `params.size` above is derived
+        // from `bounds` -- so the transform is composed into the matrix the sprite already
+        // carries rather than baked into `svg_bounds`, which would re-render the SVG on
+        // every frame of an animated transform. `MonochromeSprite` clips *after* applying
+        // its matrix, so the mask is still transformed here.
+        let transform = self.paint_transform;
+        let transformation = transform
+            .to_device_matrix(scale_factor)
+            .compose(transformation);
+        let content_mask = self.content_mask().scale_and_translate(
+            scale_factor * transform.scale,
+            transform.device_translation(scale_factor),
+        );
         let svg_bounds = Bounds {
             origin: bounds.center()
                 - Point::new(
@@ -3155,17 +3189,26 @@ impl Window {
                 )))
             })?
             .expect("Callback above only returns Some");
-        let content_mask = self.content_mask().scale(scale_factor);
-        let corner_radii = corner_radii.scale(scale_factor);
+        // The image tile is keyed on its id, not its size, so the transform is safe to
+        // apply to the device-space bounds directly; it resamples the tile.
+        let transform = self.paint_transform;
+        let content_mask = self.content_mask().scale_and_translate(
+            scale_factor * transform.scale,
+            transform.device_translation(scale_factor),
+        );
+        let corner_radii = corner_radii.scale(scale_factor * transform.scale);
         let opacity = self.element_opacity();
 
         self.next_frame.scene.insert_primitive(PolychromeSprite {
             order: 0,
             pad: 0,
             grayscale,
-            bounds: bounds
-                .map_origin(|origin| origin.floor())
-                .map_size(|size| size.ceil()),
+            bounds: transform.map_device_bounds(
+                bounds
+                    .map_origin(|origin| origin.floor())
+                    .map_size(|size| size.ceil()),
+                scale_factor,
+            ),
             content_mask,
             corner_radii,
             tile,
@@ -3183,9 +3226,11 @@ impl Window {
 
         self.invalidator.debug_assert_paint();
 
-        let scale_factor = self.scale_factor();
-        let bounds = bounds.scale(scale_factor);
-        let content_mask = self.content_mask().scale(scale_factor);
+        let (scale_factor, offset) = self.paint_transform_folded();
+        let bounds = bounds.scale(scale_factor) + offset;
+        let content_mask = self
+            .content_mask()
+            .scale_and_translate(scale_factor, offset);
         self.next_frame.scene.insert_primitive(PaintSurface {
             order: 0,
             bounds,

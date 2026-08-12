@@ -1,7 +1,8 @@
 use crate::{
     AnyElement, AnyEntity, AnyWeakEntity, App, Bounds, ContentMask, Context, Element, ElementId,
     Entity, EntityId, GlobalElementId, InspectorElementId, IntoElement, LayoutId, PaintIndex,
-    Pixels, PrepaintStateIndex, Render, Style, StyleRefinement, TextStyle, WeakEntity,
+    PaintTransform, Pixels, PrepaintStateIndex, Render, Style, StyleRefinement, TextStyle,
+    WeakEntity,
 };
 use crate::{Empty, Window};
 use anyhow::Result;
@@ -16,6 +17,16 @@ struct AnyViewState {
     paint_range: Range<PaintIndex>,
     cache_key: ViewCacheKey,
     accessed_entities: FxHashSet<EntityId>,
+    /// The [`PaintTransform`] that was in effect the last time these primitives were
+    /// painted, and so the one baked into their geometry. Replaying them is only sound
+    /// under that same transform.
+    ///
+    /// This is recorded during paint rather than being part of [`ViewCacheKey`], because
+    /// the transform a paint-phase caller pushes is not visible during prepaint at all.
+    /// Comparing it against what prepaint expects is what keeps a cached view under a
+    /// paint-only transform from replaying stale geometry: prepaint expects the identity,
+    /// the primitives were baked under something else, so the cache is refused.
+    painted_transform: PaintTransform,
 }
 
 #[derive(Default)]
@@ -204,11 +215,17 @@ impl Element for AnyView {
                 |element_state, window| {
                     let content_mask = window.content_mask();
                     let text_style = window.text_style();
+                    // The transform paint has been promised, via
+                    // `Window::with_expected_paint_transform`. The identity unless a caller
+                    // opted in, which is what makes an undeclared paint transform refuse the
+                    // cache rather than replay geometry baked under a different one.
+                    let expected_transform = window.paint_transform;
 
                     if let Some(mut element_state) = element_state
                         && element_state.cache_key.bounds == bounds
                         && element_state.cache_key.content_mask == content_mask
                         && element_state.cache_key.text_style == text_style
+                        && element_state.painted_transform == expected_transform
                         && !window.dirty_views.contains(&self.entity_id())
                         && !window.refreshing
                     {
@@ -245,6 +262,9 @@ impl Element for AnyView {
                                 content_mask,
                                 text_style,
                             },
+                            // Overwritten with the transform actually in effect once this
+                            // frame's paint has run.
+                            painted_transform: expected_transform,
                         },
                     )
                 },
@@ -277,11 +297,20 @@ impl Element for AnyView {
                             element.paint(window, cx);
                             window.refreshing = refreshing;
                         } else {
+                            debug_assert_eq!(
+                                element_state.painted_transform, window.paint_transform,
+                                "a cached view is replaying primitives baked under a \
+                                 different paint transform; prepaint expected one transform \
+                                 and paint pushed another, so \
+                                 Window::with_expected_paint_transform disagrees with \
+                                 Window::with_paint_transform"
+                            );
                             window.reuse_paint(element_state.paint_range.clone());
                         }
 
                         let paint_end = window.paint_index();
                         element_state.paint_range = paint_start..paint_end;
+                        element_state.painted_transform = window.paint_transform;
 
                         ((), element_state)
                     },
