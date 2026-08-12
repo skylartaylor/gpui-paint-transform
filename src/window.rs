@@ -842,6 +842,7 @@ pub struct Window {
     pub(crate) element_opacity: f32,
     pub(crate) content_mask_stack: Vec<ContentMask<Pixels>>,
     pub(crate) paint_transform: PaintTransform,
+    pub(crate) last_draw_duration: Duration,
     pub(crate) requested_autoscroll: Option<Bounds<Pixels>>,
     pub(crate) image_cache_stack: Vec<AnyImageCache>,
     pub(crate) rendered_frame: Frame,
@@ -1226,6 +1227,7 @@ impl Window {
             element_offset_stack: Vec::new(),
             content_mask_stack: Vec::new(),
             paint_transform: PaintTransform::identity(),
+            last_draw_duration: Duration::ZERO,
             element_opacity: 1.0,
             requested_autoscroll: None,
             rendered_frame: Frame::new(DispatchTree::new(cx.keymap.clone(), cx.actions.clone())),
@@ -1926,7 +1928,9 @@ impl Window {
         if let Some(input_handler) = self.platform_window.take_input_handler() {
             self.rendered_frame.input_handlers.push(Some(input_handler));
         }
+        let draw_roots_start = Instant::now();
         self.draw_roots(cx);
+        self.last_draw_duration = draw_roots_start.elapsed();
         debug_assert!(
             self.paint_transform.is_identity(),
             "a paint transform outlived the frame that pushed it"
@@ -2404,6 +2408,19 @@ impl Window {
         } else {
             f(self)
         }
+    }
+
+    /// How long the most recent layout, prepaint and paint pass took, excluding GPU
+    /// submission and the wait for vsync. Those dominate a frame period that is capped by
+    /// the display, and would hide the cost of anything done on the CPU.
+    pub fn last_draw_duration(&self) -> Duration {
+        self.last_draw_duration
+    }
+
+    /// The number of primitives in the most recently rendered frame. Because this is read
+    /// while the next frame is being built, it lags by one frame.
+    pub fn last_frame_primitive_count(&self) -> usize {
+        self.rendered_frame.scene.primitive_count()
     }
 
     /// Updates the global element offset relative to the current offset. This is used to implement

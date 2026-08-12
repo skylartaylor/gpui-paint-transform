@@ -52,6 +52,17 @@ impl Scene {
         self.paint_operations.len()
     }
 
+    /// The number of primitives in this scene, across every primitive kind.
+    pub(crate) fn primitive_count(&self) -> usize {
+        self.shadows.len()
+            + self.quads.len()
+            + self.paths.len()
+            + self.underlines.len()
+            + self.monochrome_sprites.len()
+            + self.polychrome_sprites.len()
+            + self.surfaces.len()
+    }
+
     pub fn push_layer(&mut self, bounds: Bounds<ScaledPixels>) {
         let order = self.primitive_bounds.insert(bounds);
         self.layer_stack.push(order);

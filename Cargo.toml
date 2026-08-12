@@ -165,6 +165,10 @@ name = "painting"
 path = "examples/painting.rs"
 
 [[example]]
+name = "paint_transform"
+path = "examples/paint_transform.rs"
+
+[[example]]
 name = "paths_bench"
 path = "examples/paths_bench.rs"
 
